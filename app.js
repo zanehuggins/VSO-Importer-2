@@ -85,6 +85,22 @@ const extractZipFromAddress = (address) => {
   return match ? match[0] : '';
 };
 
+const buildPostTitle = (name, organization, city) => {
+  const normalizedName = normalizeValue(name);
+  if (normalizedName) return normalizedName;
+
+  const normalizedOrg = normalizeValue(organization);
+  const normalizedCity = normalizeValue(city);
+
+  if (normalizedOrg && normalizedCity) {
+    return `${normalizedOrg} - ${normalizedCity}`;
+  }
+  if (normalizedOrg) return normalizedOrg;
+  if (normalizedCity) return normalizedCity;
+
+  return 'Unknown VSO';
+};
+
 /**
  * Enforce VSO schema strictly
  * Maps CSV headers → VSO schema fields
@@ -93,6 +109,7 @@ const extractZipFromAddress = (address) => {
 const normalizeVSORow = (row) => {
   // If already normalized, return as-is
   if (row.post_title !== undefined) {
+    row.post_title = buildPostTitle(row.post_title, row.organization, row.city);
     return row;
   }
 
@@ -115,6 +132,8 @@ const normalizeVSORow = (row) => {
       obj[schemaKey] = normalizeValue(row[csvHeader]);
     }
   });
+
+  obj.post_title = buildPostTitle(obj.post_title, obj.organization, obj.city);
 
   // Extract ZIP from CSV address if present
   if (obj.address && !obj.zip_code) {
