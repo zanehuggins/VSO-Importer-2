@@ -85,6 +85,157 @@ const extractZipFromAddress = (address) => {
   return match ? match[0] : '';
 };
 
+const ADDRESS_PLACEHOLDER_PATTERNS = [
+  /\banytown\b/i,
+  /\b(?:example|sample|placeholder)\b/i,
+  /\bunknown\b/i,
+  /\bnot available\b/i,
+  /\bn\/a\b/i,
+  /\bno address\b/i,
+  /\b(?:vso|veterans?\s+service)\s+(?:st|street|ave|avenue|rd|road|dr|drive|blvd|boulevard)\b/i
+];
+
+const isUsableAIAddress = (address, confidence) => {
+  const normalizedAddress = normalizeValue(address).replace(/\s+/g, ' ');
+  if (!normalizedAddress) return false;
+  if (confidence !== 'high') return false;
+
+  return !ADDRESS_PLACEHOLDER_PATTERNS.some((pattern) => (
+    pattern.test(normalizedAddress)
+  ));
+};
+
+const WEBSITE_BLOCKED_HOST_PATTERNS = [
+  /(?:^|\.)facebook\.com$/i,
+  /(?:^|\.)instagram\.com$/i,
+  /(?:^|\.)x\.com$/i,
+  /(?:^|\.)twitter\.com$/i,
+  /(?:^|\.)linkedin\.com$/i,
+  /(?:^|\.)youtube\.com$/i,
+  /(?:^|\.)youtu\.be$/i,
+  /(?:^|\.)tiktok\.com$/i,
+  /(?:^|\.)yelp\.com$/i,
+  /(?:^|\.)mapquest\.com$/i,
+  /(?:^|\.)google\.com$/i
+];
+
+const WEBSITE_BLOCKED_PATH_PATTERNS = [
+  /\.(?:pdf|docx?|xlsx?|pptx?|jpg|jpeg|png|gif|webp)$/i,
+  /\/(?:posts?|blog|news|stories?|story|article|articles|event|events|calendar|category|tag|author)\b/i
+];
+
+const WEBSITE_ALLOWED_PATH_PATTERNS = [
+  /^\/$/i,
+  /^\/(?:contact|contact-us|about|about-us|locations?|find-us|find-a-location)\/?$/i
+];
+
+const EMAIL_PLACEHOLDER_PATTERNS = [
+  /\b(?:example|sample|placeholder|unknown|test)\b/i,
+  /^(?:no-?reply|do-?not-?reply)@/i
+];
+
+const FREE_EMAIL_PROVIDERS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'yahoo.com',
+  'hotmail.com',
+  'outlook.com',
+  'live.com',
+  'msn.com',
+  'icloud.com',
+  'me.com',
+  'mac.com',
+  'aol.com',
+  'proton.me',
+  'protonmail.com'
+]);
+
+const getComparableDomain = (value) => (
+  normalizeValue(value)
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/^www\./, '')
+    .replace(/\/.*$/, '')
+);
+
+const domainsLikelyMatch = (left, right) => {
+  const normalizedLeft = getComparableDomain(left);
+  const normalizedRight = getComparableDomain(right);
+
+  if (!normalizedLeft || !normalizedRight) return false;
+
+  return (
+    normalizedLeft === normalizedRight ||
+    normalizedLeft.endsWith(`.${normalizedRight}`) ||
+    normalizedRight.endsWith(`.${normalizedLeft}`)
+  );
+};
+
+const normalizeWebsiteUrl = (website) => {
+  let candidate = normalizeValue(website);
+  if (!candidate) return '';
+
+  if (!/^https?:\/\//i.test(candidate)) {
+    candidate = `https://${candidate}`;
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch (err) {
+    return '';
+  }
+
+  if (!['http:', 'https:'].includes(parsed.protocol)) return '';
+
+  const hostname = getComparableDomain(parsed.hostname);
+  if (!hostname || !hostname.includes('.') || hostname === 'localhost') {
+    return '';
+  }
+  if (WEBSITE_BLOCKED_HOST_PATTERNS.some((pattern) => pattern.test(hostname))) {
+    return '';
+  }
+
+  const pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+  if (WEBSITE_BLOCKED_PATH_PATTERNS.some((pattern) => pattern.test(pathname))) {
+    return '';
+  }
+  if (
+    pathname !== '/' &&
+    !WEBSITE_ALLOWED_PATH_PATTERNS.some((pattern) => pattern.test(pathname))
+  ) {
+    return '';
+  }
+
+  return `https://${hostname}${pathname === '/' ? '/' : pathname}`;
+};
+
+const getUsableAIWebsite = (website, confidence) => {
+  if (confidence !== 'high') return '';
+  return normalizeWebsiteUrl(website);
+};
+
+const getUsableAIEmail = (email, confidence, website) => {
+  const normalizedEmail = normalizeValue(email).toLowerCase();
+  if (!normalizedEmail) return '';
+  if (confidence !== 'high') return '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) return '';
+  if (EMAIL_PLACEHOLDER_PATTERNS.some((pattern) => pattern.test(normalizedEmail))) {
+    return '';
+  }
+
+  const emailDomain = normalizedEmail.split('@')[1];
+  if (!emailDomain || FREE_EMAIL_PROVIDERS.has(emailDomain)) {
+    return '';
+  }
+
+  if (website && !domainsLikelyMatch(emailDomain, website)) {
+    return '';
+  }
+
+  return normalizedEmail;
+};
+
 const buildPostTitle = (name, organization, city) => {
   const normalizedName = normalizeValue(name);
   if (normalizedName) return normalizedName;
@@ -316,9 +467,17 @@ Instructions:
 - Do NOT invent specific facts
 - You may provide general descriptions for overviews if exact details are unavailable
 - Do NOT overwrite existing values
+- Only return an address when you can verify an exact real-world street address from a public source
+- If you cannot verify a real address, return "" for address
+- Never create placeholder or example addresses like 123 Main St, 123 VSO St, or Anytown
 - Address must be Google Maps formatted: Street, City, ST ZIP
-- Website must be the official site (not social media unless primary)
-- Email must be a public, official contact email
+- Website must be the official homepage or contact page on the organization's own domain
+- Do NOT return article URLs, post pages, event pages, PDFs, directory pages, search results, or social profiles as website
+- Do NOT guess, infer, or fabricate a website from the organization name, acronym, city, or domain patterns
+- Do NOT assume a domain exists just because it looks plausible
+- Email must be a public, official contact email listed on the official website or an official public directory
+- Do NOT guess, infer, or fabricate an email address from a person's name, organization name, or common mailbox patterns
+- If website or email cannot be clearly verified, return "" for that field
 - Overview must be a short, factual paragraph
 
 If uncertain about any field, return it as an empty string.
@@ -328,7 +487,9 @@ Return JSON only in this exact shape:
   "address": "",
   "address_confidence": "high | low",
   "website": "",
+  "website_confidence": "high | low",
   "email": "",
+  "email_confidence": "high | low",
   "overview": "",
   "overall_confidence": "high | low"
 }
@@ -371,35 +532,69 @@ Return JSON only in this exact shape:
           continue;
         }
 
-        // Address (AI-provided)
-        if (enriched.address) {
-          row.address = enriched.address;
-
-          if (enriched.address_confidence === 'high') {
+        // Address (AI-provided only when missing and clearly trustworthy)
+        if (!row.address && enriched.address) {
+          if (isUsableAIAddress(enriched.address, enriched.address_confidence)) {
+            row.address = normalizeValue(enriched.address);
             row.address_verified = true;
-          }
 
-          // Always extract ZIP from address if missing
-          if (!row.zip_code) {
-            const zip = extractZipFromAddress(enriched.address);
-            if (zip) {
-              row.zip_code = zip;
+            if (!row.zip_code) {
+              const zip = extractZipFromAddress(row.address);
+              if (zip) {
+                row.zip_code = zip;
+              }
             }
+
+            didUpdate = true;
+          } else {
+            row.low_confidence = true;
+            console.warn(
+              'Rejected AI address that looked unverified or placeholder:',
+              row.post_title,
+              enriched.address
+            );
           }
-
-          didUpdate = true;
         }
 
-        // Website (only if blank)
+        // Website (only if blank and clearly official)
         if (!row.website && enriched.website) {
-          row.website = enriched.website;
-          didUpdate = true;
+          const usableWebsite = getUsableAIWebsite(
+            enriched.website,
+            enriched.website_confidence
+          );
+
+          if (usableWebsite) {
+            row.website = usableWebsite;
+            didUpdate = true;
+          } else {
+            row.low_confidence = true;
+            console.warn(
+              'Rejected AI website that looked non-official or unverifiable:',
+              row.post_title,
+              enriched.website
+            );
+          }
         }
 
-        // Email (only if blank)
+        // Email (only if blank and clearly official)
         if (!row.email && enriched.email) {
-          row.email = enriched.email;
-          didUpdate = true;
+          const usableEmail = getUsableAIEmail(
+            enriched.email,
+            enriched.email_confidence,
+            row.website
+          );
+
+          if (usableEmail) {
+            row.email = usableEmail;
+            didUpdate = true;
+          } else {
+            row.low_confidence = true;
+            console.warn(
+              'Rejected AI email that looked non-official or unverifiable:',
+              row.post_title,
+              enriched.email
+            );
+          }
         }
 
         // Overview (forceable)
